@@ -1,8 +1,13 @@
 "use client";
 
-import { useState, useEffect, Suspense } from "react";
+import { useState, useEffect, Suspense, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { signInWithPopup } from "firebase/auth";
+import {
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  type User,
+} from "firebase/auth";
 import { auth, googleProvider } from "@/lib/firebase/client";
 import type { TransportMode } from "@/lib/types";
 
@@ -17,10 +22,64 @@ function SignupForm() {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [popupBlocked, setPopupBlocked] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
 
-  // Check existing session on load
+  // Helper to establish server session once Firebase user is authenticated
+  const processFirebaseUser = useCallback(
+    async (user: User) => {
+      setLoading(true);
+      setError(null);
+      setPopupBlocked(false);
+
+      try {
+        const idToken = await user.getIdToken();
+
+        const res = await fetch("/api/auth/google-session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            idToken,
+            uid: user.uid,
+            email: user.email,
+            name: user.displayName,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          const errorMsg =
+            data.message ||
+            (data.error && !/^[A-Z0-9_]+$/.test(data.error) ? data.error : null) ||
+            "Failed to establish user session. Please try again.";
+          throw new Error(errorMsg);
+        }
+
+        setUserName(data.customer.name);
+        setUserEmail(data.customer.email || "");
+        if (data.customer.transport_mode) {
+          setTransportMode(data.customer.transport_mode);
+        }
+
+        if (data.customer.home_lat !== null && data.customer.home_lng !== null) {
+          router.refresh();
+          router.push("/clinics");
+        } else {
+          setStep(2);
+        }
+      } catch (err: unknown) {
+        console.error("[MedTime Sign-In Session Error]", err);
+        const msg = err instanceof Error ? err.message : "Failed to establish user session";
+        setError(msg);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [router]
+  );
+
   useEffect(() => {
+    // 1. Check existing session
     fetch("/api/me")
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -39,64 +98,71 @@ function SignupForm() {
         }
       })
       .catch(() => {});
-  }, [router, searchParams]);
 
-  // Google Sign In with Firebase Popup
+    // 2. Handle redirect auth result if user completed redirect sign-in
+    getRedirectResult(auth)
+      .then((result) => {
+        if (result && result.user) {
+          processFirebaseUser(result.user);
+        }
+      })
+      .catch((err: unknown) => {
+        console.error("[MedTime Redirect Sign-In Error]", err);
+        const msg = err instanceof Error ? err.message : "Redirect sign-in failed";
+        setError(msg);
+      });
+  }, [router, searchParams, processFirebaseUser]);
+
   const handleGoogleSignIn = async () => {
     setError(null);
+    setPopupBlocked(false);
     setLoading(true);
 
     try {
       const result = await signInWithPopup(auth, googleProvider);
-      const user = result.user;
-      const idToken = await user.getIdToken();
-
-      const res = await fetch("/api/auth/google-session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          idToken,
-          uid: user.uid,
-          email: user.email,
-          name: user.displayName,
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to establish user session");
-      }
-
-      setUserName(data.customer.name);
-      setUserEmail(data.customer.email || "");
-      if (data.customer.transport_mode) {
-        setTransportMode(data.customer.transport_mode);
-      }
-
-      if (data.customer.home_lat !== null && data.customer.home_lng !== null) {
-        router.push("/clinics");
-      } else {
-        setStep(2);
+      if (result.user) {
+        await processFirebaseUser(result.user);
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to sign in with Google";
-      if (msg.includes("popup-closed-by-user") || msg.includes("cancelled-popup-request")) {
-        setError("Sign-in cancelled. Please click the button to try again.");
+      console.error("[MedTime Google Sign-In Error]", err);
+      const code = (err as { code?: string })?.code || "";
+      const rawMsg = err instanceof Error ? err.message : "Failed to sign in";
+
+      if (code === "auth/popup-closed-by-user" || rawMsg.includes("popup-closed-by-user") || rawMsg.includes("cancelled-popup-request")) {
+        setError("Sign in cancelled");
+      } else if (code === "auth/popup-blocked" || rawMsg.includes("popup-blocked")) {
+        setPopupBlocked(true);
+        setError("Sign-in popup was blocked by your browser. You can allow popups or use the direct redirect option below.");
+      } else if (code === "auth/unauthorized-domain" || rawMsg.includes("unauthorized-domain")) {
+        setError("Firebase error: localhost is not authorized in Firebase Console (Authentication > Settings > Authorized Domains).");
+      } else if (code === "auth/network-request-failed") {
+        setError("Network error. Please check your internet connection.");
       } else {
-        setError(msg);
+        setError(rawMsg);
       }
-    } finally {
       setLoading(false);
     }
   };
 
-  // Step 2: Save Transport Mode & Geolocation (NO Phone Number required)
+  const handleGoogleRedirectSignIn = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err: unknown) {
+      console.error("[MedTime Redirect Launch Error]", err);
+      const msg = err instanceof Error ? err.message : "Failed to initiate redirect sign in";
+      setError(msg);
+      setLoading(false);
+    }
+  };
+
   const handleSavePreferencesAndLocation = () => {
     setLocationError(null);
     setLoading(true);
 
     if (!("geolocation" in navigator)) {
-      setLocationError("Geolocation is not supported by your browser. Please use a modern browser.");
+      setLocationError("Geolocation is not supported by your browser");
       setLoading(false);
       return;
     }
@@ -107,14 +173,12 @@ function SignupForm() {
           const lat = position.coords.latitude;
           const lng = position.coords.longitude;
 
-          // 1. Update transport mode
           await fetch("/api/me", {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ transport_mode: transportMode }),
           });
 
-          // 2. Save location
           const res = await fetch("/api/me/location", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -123,25 +187,27 @@ function SignupForm() {
 
           const data = await res.json();
           if (!res.ok) {
-            throw new Error(data.error || "Failed to save location coordinates.");
+            const errorMsg =
+              data.message ||
+              (data.error && !/^[A-Z0-9_]+$/.test(data.error) ? data.error : null) ||
+              "Failed to save location. Please try again.";
+            throw new Error(errorMsg);
           }
 
+          router.refresh();
           router.push("/clinics");
         } catch (err: unknown) {
-          setLocationError(err instanceof Error ? err.message : "Failed to save preferences.");
+          setLocationError(err instanceof Error ? err.message : "Failed to save location");
           setLoading(false);
         }
       },
       (geoErr) => {
         setLoading(false);
-        let msg = "Could not retrieve your location.";
+        let msg = "Could not retrieve location";
         if (geoErr.code === geoErr.PERMISSION_DENIED) {
-          msg =
-            "Location access was denied. To enable it, click the site settings / lock icon in your browser address bar, turn on Location permission for this site, and click 'Try again'.";
+          msg = "Location access denied. Check your browser settings.";
         } else if (geoErr.code === geoErr.TIMEOUT) {
-          msg = "Location request timed out. Please check your GPS/network signal and tap 'Try again'.";
-        } else {
-          msg = "Location unavailable. Please make sure location services are enabled on your device.";
+          msg = "Location request timed out";
         }
         setLocationError(msg);
       },
@@ -154,46 +220,37 @@ function SignupForm() {
   };
 
   return (
-    <div className="py-6">
-      {/* Step Indicators */}
-      <div className="flex items-center justify-center space-x-6 mb-8 max-w-xs mx-auto">
-        <div className="flex flex-col items-center">
-          <div
-            className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold ${
-              step >= 1 ? "bg-emerald-600 text-white" : "bg-slate-200 text-slate-500"
-            }`}
-          >
-            1
-          </div>
-          <span className="text-[11px] text-slate-500 mt-1">Sign In</span>
-        </div>
-        <div className={`h-0.5 w-12 ${step === 2 ? "bg-emerald-500" : "bg-slate-200"}`} />
-        <div className="flex flex-col items-center">
-          <div
-            className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold ${
-              step === 2 ? "bg-emerald-600 text-white" : "bg-slate-200 text-slate-500"
-            }`}
-          >
-            2
-          </div>
-          <span className="text-[11px] text-slate-500 mt-1">Location & Mode</span>
-        </div>
+    <div className="space-y-8 animate-in fade-in duration-300">
+      <div className="flex items-center space-x-2 text-[var(--muted)] text-sm">
+        <span className={step === 1 ? "font-bold text-[var(--ink)]" : ""}>1 Sign in</span>
+        <span>—</span>
+        <span className={step === 2 ? "font-bold text-[var(--ink)]" : ""}>2 Setup</span>
       </div>
 
-      {/* STEP 1: GOOGLE AUTH */}
       {step === 1 && (
-        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
-          <div className="text-center mb-6">
-            <h1 className="text-xl font-bold text-slate-900">Welcome to ClinicQ</h1>
-            <p className="text-sm text-slate-500 mt-1">
-              Sign in with your Google account to book and track clinic queue tokens.
+        <div className="space-y-6">
+          <div>
+            <h1 className="text-2xl font-bold">Welcome to MedTime</h1>
+            <p className="text-[var(--muted)] text-sm mt-1">
+              Sign in to book and track your queue tokens
             </p>
           </div>
 
           {error && (
-            <div className="mb-5 p-3.5 bg-red-50 text-red-700 text-xs rounded-lg border border-red-200">
-              <p className="font-semibold mb-1">Sign-in Notice</p>
+            <div
+              className="p-4 bg-[var(--urgent)] text-[var(--surface)] text-sm space-y-2"
+              style={{ borderRadius: "var(--radius)" }}
+            >
               <p>{error}</p>
+              {popupBlocked && (
+                <button
+                  type="button"
+                  onClick={handleGoogleRedirectSignIn}
+                  className="mt-2 px-3 py-1.5 bg-[var(--surface)] text-[var(--ink)] font-semibold text-xs rounded transition-opacity hover:opacity-80"
+                >
+                  Continue with Redirect instead
+                </button>
+              )}
             </div>
           )}
 
@@ -202,7 +259,8 @@ function SignupForm() {
               type="button"
               onClick={handleGoogleSignIn}
               disabled={loading}
-              className="w-full flex items-center justify-center gap-3 py-3 px-4 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-sm rounded-lg border border-slate-300 shadow-sm transition-all focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-1 disabled:opacity-50 cursor-pointer"
+              className="w-full flex items-center justify-center gap-3 py-4 bg-[var(--surface)] text-[var(--ink)] font-medium text-sm transition-opacity hover:opacity-70 disabled:opacity-50 cursor-pointer"
+              style={{ border: "var(--border)", borderRadius: "var(--radius)" }}
             >
               <svg className="w-5 h-5" viewBox="0 0 24 24">
                 <path
@@ -222,54 +280,87 @@ function SignupForm() {
                   d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
                 />
               </svg>
-              {loading ? "Connecting to Google..." : "Continue with Google"}
+              {loading ? "Connecting..." : "Continue with Google"}
             </button>
-
-            <div className="pt-2 text-center text-xs text-slate-400">
-              Instant access • No password or phone OTP required
-            </div>
           </div>
         </div>
       )}
 
-      {/* STEP 2: TRANSPORT MODE & LOCATION */}
       {step === 2 && (
-        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
-          <div className="text-center mb-6">
-            <div className="w-12 h-12 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto mb-3">
-              <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"
-                />
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"
-                />
-              </svg>
-            </div>
-            <h2 className="text-xl font-bold text-slate-900">
-              {userName ? `Welcome, ${userName}!` : "Complete Your Profile"}
-            </h2>
-            {userEmail && <p className="text-xs text-slate-500 mt-0.5">{userEmail}</p>}
-            <p className="text-sm text-slate-600 mt-2">
-              Choose your travel mode and save your home location to calculate your leave-by times.
+        <div className="space-y-8">
+          <div>
+            <h1 className="text-2xl font-bold">
+              {userName ? `Welcome, ${userName}` : "Complete setup"}
+            </h1>
+            <p className="text-sm text-[var(--muted)] mt-1">
+              Choose your primary travel mode and allow location access to calculate leave-by times.
             </p>
           </div>
 
-          {/* Transport Mode Selection */}
-          <div className="mb-6">
-            <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-2">
-              Primary Mode of Travel
-            </label>
-            <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-3">
+            <label className="block text-sm font-medium">Primary mode of travel</label>
+            <div className="grid grid-cols-2 gap-3">
               {[
-                { id: "car", label: "Car / Cab", icon: "🚗" },
-                { id: "bike", label: "Two-Wheeler", icon: "🛵" },
-                { id: "public_transit", label: "Bus / Metro", icon: "🚌" },
-                { id: "walk", label: "Walking", icon: "🚶" },
-              ].map((m) => (\n                <button\n                  type=\"button\"\n                  key={m.id}\n                  onClick={() => setTransportMode(m.id as TransportMode)}\n                  className={`p-3 border rounded-lg flex items-center gap-2.5 text-sm font-medium transition-all cursor-pointer ${\n                    transportMode === m.id\n                      ? \"border-emerald-600 bg-emerald-50 text-emerald-900 ring-1 ring-emerald-600\"\n                      : \"border-slate-200 hover:border-slate-300 text-slate-700 bg-white\"\n                  }`}\n                >\n                  <span className=\"text-lg\">{m.icon}</span>\n                  <span>{m.label}</span>\n                </button>\n              ))}\n            </div>\n          </div>\n\n          {/* Geolocation Section */}\n          <div className=\"mb-6\">\n            <label className=\"block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-2\">\n              Home Location Permission\n            </label>\n            <div className=\"bg-slate-50 rounded-lg p-3 text-xs text-slate-600 mb-3 border border-slate-200\">\n              ClinicQ uses your location exclusively to notify you when to leave home for your appointment.\n            </div>\n\n            {locationError && (\n              <div className=\"mb-4 p-3 bg-red-50 text-red-700 text-xs rounded-lg border border-red-200\">\n                <p className=\"font-semibold mb-1\">Location Notice</p>\n                <p>{locationError}</p>\n              </div>\n            )}\n\n            <button\n              type=\"button\"\n              onClick={handleSavePreferencesAndLocation}\n              disabled={loading}\n              className=\"w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm rounded-lg shadow-sm transition-all focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-1 disabled:opacity-50 cursor-pointer\"\n            >\n              {loading ? \"Detecting & Saving Location...\" : \"Allow Location Access & Continue\"}\n            </button>\n          </div>\n        </div>\n      )}\n    </div>\n  );\n}\n\nexport default function SignupPage() {\n  return (\n    <Suspense\n      fallback={\n        <div className=\"flex justify-center items-center py-12\">\n          <div className=\"w-8 h-8 border-4 border-emerald-600 border-t-transparent rounded-full animate-spin\"></div>\n        </div>\n      }\n    >\n      <SignupForm />\n    </Suspense>\n  );\n}\n
+                { id: "car", label: "Car" },
+                { id: "bike", label: "Two-wheeler" },
+                { id: "public_transit", label: "Transit" },
+                { id: "walk", label: "Walk" },
+              ].map((m) => (
+                <button
+                  type="button"
+                  key={m.id}
+                  onClick={() => setTransportMode(m.id as TransportMode)}
+                  className={`p-4 text-sm font-medium transition-colors cursor-pointer ${
+                    transportMode === m.id
+                      ? "bg-[var(--ink)] text-[var(--surface)]"
+                      : "bg-[var(--surface)] text-[var(--ink)]"
+                  }`}
+                  style={{ border: transportMode === m.id ? "none" : "var(--border)", borderRadius: "var(--radius)" }}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <label className="block text-sm font-medium">Home location</label>
+            <p className="text-sm text-[var(--muted)]">
+              MedTime needs your location to notify you when to leave home for your appointment.
+            </p>
+
+            {locationError && (
+              <div className="p-4 bg-[var(--urgent)] text-[var(--surface)] text-sm" style={{ borderRadius: "var(--radius)" }}>
+                {locationError}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleSavePreferencesAndLocation}
+              disabled={loading}
+              className="w-full py-4 bg-[var(--ink)] text-[var(--surface)] font-medium text-sm transition-opacity hover:opacity-80 disabled:opacity-50 cursor-pointer"
+              style={{ borderRadius: "var(--radius)" }}
+            >
+              {loading ? "Saving location..." : "Save location"}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function SignupPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="py-12 text-center text-[var(--muted)]">
+          Loading...
+        </div>
+      }
+    >
+      <SignupForm />
+    </Suspense>
+  );
+}

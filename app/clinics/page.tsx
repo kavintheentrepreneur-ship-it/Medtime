@@ -14,7 +14,6 @@ export default function ClinicsPage() {
   const [alreadyBookedClinicId, setAlreadyBookedClinicId] = useState<string | null>(null);
 
   useEffect(() => {
-    // 1. Verify user session and home location
     fetch("/api/me")
       .then((res) => {
         if (!res.ok) {
@@ -27,11 +26,10 @@ export default function ClinicsPage() {
         if (!data?.customer) return;
 
         if (data.customer.home_lat === null || data.customer.home_lng === null) {
-          router.replace("/signup?step=3");
+          router.replace("/signup");
           return;
         }
 
-        // 2. Fetch clinics with today's sessions
         return fetch("/api/clinics")
           .then((res) => {
             if (!res.ok) throw new Error("Failed to load clinics");
@@ -64,18 +62,28 @@ export default function ClinicsPage() {
       const data = await res.json();
 
       if (!res.ok) {
-        if (res.status === 409) {
+        if (res.status === 409 || data.error === "ALREADY_BOOKED") {
           setAlreadyBookedClinicId(clinicId);
-          throw new Error("You already have an active token for this clinic today.");
+          throw new Error(
+            data.message || "You already have an active waiting token for this clinic today."
+          );
         }
         if (res.status === 400 && data.error === "LOCATION_REQUIRED") {
-          router.push("/signup?step=3");
+          router.push("/signup");
           return;
         }
-        throw new Error(data.message || data.error || "Failed to book token");
+        if (data.error === "NO_SESSIONS_TODAY") {
+          throw new Error(
+            data.message || "No clinic sessions are scheduled for this clinic today."
+          );
+        }
+        const errorMsg =
+          data.message ||
+          (data.error && !/^[A-Z0-9_]+$/.test(data.error) ? data.error : null) ||
+          "Failed to book token. Please try again.";
+        throw new Error(errorMsg);
       }
 
-      // Successful booking -> navigate to tracking
       router.push("/track");
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to book token");
@@ -85,7 +93,6 @@ export default function ClinicsPage() {
   };
 
   const formatTime = (timeStr: string) => {
-    // Expected format "HH:MM:SS" or "HH:MM"
     const parts = timeStr.split(":");
     if (parts.length < 2) return timeStr;
     const hour = parseInt(parts[0], 10);
@@ -96,4 +103,146 @@ export default function ClinicsPage() {
   };
 
   if (loading) {
-    return (\n      <div className=\"py-12 text-center space-y-3\">\n        <div className=\"w-8 h-8 border-3 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto\" />\n        <p className=\"text-xs text-slate-500\">Loading clinics...</p>\n      </div>\n    );\n  }\n\n  return (\n    <div className=\"py-6 space-y-5\">\n      <div>\n        <h1 className=\"text-xl font-bold text-slate-900\">Today&apos;s Clinics</h1>\n        <p className=\"text-xs text-slate-500 mt-1\">\n          Select a clinic to reserve an online queue token for today\n        </p>\n      </div>\n\n      {error && (\n        <div className=\"p-3.5 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-start justify-between\">\n          <span>{error}</span>\n          {alreadyBookedClinicId && (\n            <Link\n              href=\"/track\"\n              className=\"ml-2 font-bold underline hover:text-rose-900 shrink-0\"\n            >\n              View Token →\n            </Link>\n          )}\n        </div>\n      )}\n\n      {clinics.length === 0 ? (\n        <div className=\"py-12 text-center bg-white border border-slate-200 rounded-2xl p-6\">\n          <p className=\"text-sm font-medium text-slate-700\">No clinics registered yet</p>\n          <p className=\"text-xs text-slate-400 mt-1\">Please check back later.</p>\n        </div>\n      ) : (\n        <div className=\"space-y-4\">\n          {clinics.map((clinic) => {\n            const isBookingThis = bookingClinicId === clinic.id;\n\n            return (\n              <div\n                key={clinic.id}\n                className=\"bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4 transition hover:border-slate-300\"\n              >\n                <div>\n                  <h2 className=\"text-base font-bold text-slate-900\">{clinic.name}</h2>\n                  {clinic.address && (\n                    <p className=\"text-xs text-slate-500 mt-1 leading-relaxed\">\n                      📍 {clinic.address}\n                    </p>\n                  )}\n                </div>\n\n                <div className=\"bg-slate-50 border border-slate-100 rounded-xl p-3\">\n                  <div className=\"text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5\">\n                    Today&apos;s Timings\n                  </div>\n                  {clinic.has_sessions_today ? (\n                    <div className=\"flex flex-wrap gap-2\">\n                      {clinic.sessions.map((sess) => (\n                        <span\n                          key={sess.id}\n                          className=\"inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/60\"\n                        >\n                          🕒 {formatTime(sess.start_time)} &ndash; {formatTime(sess.end_time)}\n                        </span>\n                      ))}\n                    </div>\n                  ) : (\n                    <p className=\"text-xs text-amber-600 font-medium\">\n                      No sessions scheduled for today\n                    </p>\n                  )}\n                </div>\n\n                <button\n                  type=\"button\"\n                  disabled={!clinic.has_sessions_today || isBookingThis}\n                  onClick={() => handleBookToken(clinic.id)}\n                  className={`w-full py-3 px-4 rounded-xl font-semibold text-sm transition shadow-xs cursor-pointer ${\n                    clinic.has_sessions_today\n                      ? \"bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white disabled:opacity-50\"\n                      : \"bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200\"\n                  }`}\n                >\n                  {isBookingThis\n                    ? \"Booking Token...\"\n                    : clinic.has_sessions_today\n                    ? \"Book Token\"\n                    : \"No Sessions Today\"}\n                </button>\n              </div>\n            );\n          })}\n        </div>\n      )}\n    </div>\n  );\n}\n
+    return (
+      <div className="space-y-6 animate-pulse" aria-hidden="true">
+        <div className="space-y-2">
+          <div
+            className="h-8 w-48 bg-[rgba(18,22,29,0.08)]"
+            style={{ borderRadius: "var(--radius)" }}
+          />
+          <div
+            className="h-4 w-64 bg-[rgba(18,22,29,0.05)]"
+            style={{ borderRadius: "var(--radius)" }}
+          />
+        </div>
+
+        <div className="space-y-4">
+          {[1, 2].map((i) => (
+            <div
+              key={i}
+              className="bg-[var(--surface)] p-6 space-y-6"
+              style={{ border: "var(--border)", borderRadius: "var(--radius)" }}
+            >
+              <div className="space-y-2">
+                <div
+                  className="h-5 w-48 bg-[rgba(18,22,29,0.08)]"
+                  style={{ borderRadius: "var(--radius)" }}
+                />
+                <div
+                  className="h-4 w-72 bg-[rgba(18,22,29,0.05)]"
+                  style={{ borderRadius: "var(--radius)" }}
+                />
+              </div>
+              <div className="space-y-2">
+                <div
+                  className="h-3 w-16 bg-[rgba(18,22,29,0.05)]"
+                  style={{ borderRadius: "var(--radius)" }}
+                />
+                <div
+                  className="h-6 w-40 bg-[rgba(18,22,29,0.06)]"
+                  style={{ borderRadius: "var(--radius)" }}
+                />
+              </div>
+              <div
+                className="h-11 w-full bg-[rgba(18,22,29,0.08)]"
+                style={{ borderRadius: "var(--radius)" }}
+              />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6 animate-in fade-in duration-300">
+      <div>
+        <h1 className="text-2xl font-bold">Today&apos;s clinics</h1>
+        <p className="text-[var(--muted)] text-sm mt-1">
+          Select a clinic to reserve a token
+        </p>
+      </div>
+
+      {error && (
+        <div className="p-4 bg-[var(--urgent)] text-[var(--surface)] text-sm font-medium flex items-start justify-between" style={{ borderRadius: "var(--radius)" }}>
+          <span>{error}</span>
+          {alreadyBookedClinicId && (
+            <Link
+              href="/track"
+              className="ml-4 font-bold underline hover:opacity-80 shrink-0"
+            >
+              View token
+            </Link>
+          )}
+        </div>
+      )}
+
+      {clinics.length === 0 ? (
+        <div className="py-12 text-center text-[var(--muted)] text-sm" style={{ border: "var(--border)", borderRadius: "var(--radius)" }}>
+          No clinics available today
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {clinics.map((clinic) => {
+            const isBookingThis = bookingClinicId === clinic.id;
+
+            return (
+              <div
+                key={clinic.id}
+                className="bg-[var(--surface)] p-6 space-y-6 transition-colors"
+                style={{ border: "var(--border)", borderRadius: "var(--radius)" }}
+              >
+                <div>
+                  <h2 className="text-lg font-bold">{clinic.name}</h2>
+                  {clinic.address && (
+                    <p className="text-[var(--muted)] text-sm mt-1">
+                      {clinic.address}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-[var(--muted)] text-sm">Timings</div>
+                  {clinic.has_sessions_today ? (
+                    <div className="flex flex-wrap gap-3">
+                      {clinic.sessions.map((sess) => (
+                        <span
+                          key={sess.id}
+                          className="text-[var(--ink)] text-sm font-medium tabular-nums"
+                        >
+                          {formatTime(sess.start_time)} – {formatTime(sess.end_time)}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[var(--muted)] text-sm">
+                      No sessions today
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!clinic.has_sessions_today || isBookingThis}
+                  onClick={() => handleBookToken(clinic.id)}
+                  className={`w-full py-3 px-4 font-medium text-sm transition-opacity cursor-pointer ${
+                    clinic.has_sessions_today
+                      ? "bg-[var(--ink)] text-[var(--surface)] hover:opacity-80 disabled:opacity-50"
+                      : "bg-[var(--paper)] text-[var(--muted)] cursor-not-allowed"
+                  }`}
+                  style={{ borderRadius: "var(--radius)" }}
+                >
+                  {isBookingThis
+                    ? "Booking token..."
+                    : clinic.has_sessions_today
+                    ? "Book token"
+                    : "No sessions today"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
