@@ -6,6 +6,7 @@ import {
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
+  onAuthStateChanged,
   type User,
 } from "firebase/auth";
 import { auth, googleProvider } from "@/lib/firebase/client";
@@ -16,6 +17,7 @@ function SignupForm() {
   const searchParams = useSearchParams();
 
   const [step, setStep] = useState<1 | 2>(1);
+  const [checkingSession, setCheckingSession] = useState(true);
   const [userName, setUserName] = useState("");
   const [userEmail, setUserEmail] = useState("");
   const [transportMode, setTransportMode] = useState<TransportMode>("car");
@@ -62,9 +64,11 @@ function SignupForm() {
         }
 
         if (data.customer.home_lat !== null && data.customer.home_lng !== null) {
+          // User already completed setup — directly show homepage
           router.refresh();
-          router.push("/clinics");
+          router.push("/");
         } else {
+          // Advance to setup step
           setStep(2);
         }
       } catch (err: unknown) {
@@ -73,16 +77,21 @@ function SignupForm() {
         setError(msg);
       } finally {
         setLoading(false);
+        setCheckingSession(false);
       }
     },
     [router]
   );
 
   useEffect(() => {
-    // 1. Check existing session
+    let isMounted = true;
+
+    // 1. Check existing server session
     fetch("/api/me")
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
+        if (!isMounted) return;
+
         if (data?.customer) {
           setUserName(data.customer.name);
           setUserEmail(data.customer.email || "");
@@ -91,26 +100,50 @@ function SignupForm() {
           }
 
           if (data.customer.home_lat !== null && data.customer.home_lng !== null) {
-            router.push("/clinics");
+            // Already signed up and configured -> go directly to homepage
+            router.replace("/");
+            return;
           } else {
             setStep(2);
+            setCheckingSession(false);
+            return;
           }
         }
-      })
-      .catch(() => {});
 
-    // 2. Handle redirect auth result if user completed redirect sign-in
+        // 2. If no server session cookie, check if Firebase remembers client credentials
+        const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+          if (!isMounted) return;
+          if (firebaseUser) {
+            await processFirebaseUser(firebaseUser);
+          } else {
+            setCheckingSession(false);
+          }
+        });
+
+        return () => unsubscribe();
+      })
+      .catch(() => {
+        if (isMounted) setCheckingSession(false);
+      });
+
+    // 3. Handle redirect sign-in result if returning from redirect flow
     getRedirectResult(auth)
       .then((result) => {
-        if (result && result.user) {
+        if (result && result.user && isMounted) {
           processFirebaseUser(result.user);
         }
       })
       .catch((err: unknown) => {
+        if (!isMounted) return;
         console.error("[MedTime Redirect Sign-In Error]", err);
         const msg = err instanceof Error ? err.message : "Redirect sign-in failed";
         setError(msg);
+        setCheckingSession(false);
       });
+
+    return () => {
+      isMounted = false;
+    };
   }, [router, searchParams, processFirebaseUser]);
 
   const handleGoogleSignIn = async () => {
@@ -134,7 +167,7 @@ function SignupForm() {
         setPopupBlocked(true);
         setError("Sign-in popup was blocked by your browser. You can allow popups or use the direct redirect option below.");
       } else if (code === "auth/unauthorized-domain" || rawMsg.includes("unauthorized-domain")) {
-        setError("Firebase error: localhost is not authorized in Firebase Console (Authentication > Settings > Authorized Domains).");
+        setError("Firebase error: domain is not authorized in Firebase Console.");
       } else if (code === "auth/network-request-failed") {
         setError("Network error. Please check your internet connection.");
       } else {
@@ -194,8 +227,9 @@ function SignupForm() {
             throw new Error(errorMsg);
           }
 
+          // Once signed up and saved, directly show homepage
           router.refresh();
-          router.push("/clinics");
+          router.push("/");
         } catch (err: unknown) {
           setLocationError(err instanceof Error ? err.message : "Failed to save location");
           setLoading(false);
@@ -218,6 +252,18 @@ function SignupForm() {
       }
     );
   };
+
+  if (checkingSession) {
+    return (
+      <div className="py-20 flex flex-col items-center justify-center space-y-4 animate-in fade-in duration-200">
+        <div
+          className="w-8 h-8 border-2 border-t-transparent rounded-full animate-spin"
+          style={{ borderColor: "var(--ink)", borderTopColor: "transparent" }}
+        />
+        <p className="text-sm text-[var(--muted)]">Checking session...</p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-8 animate-in fade-in duration-300">
