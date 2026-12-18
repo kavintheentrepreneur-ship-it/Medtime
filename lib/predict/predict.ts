@@ -4,6 +4,7 @@ import "server-only";
 import { createServerClient } from "@/lib/supabase/server";
 import { getTravelMinutes, getFallbackTravelMinutes } from "@/lib/travel";
 import { promptTemplate } from "./promptTemplate";
+import { config } from "@/lib/config";
 
 /** Constant default doctor delay if not arrived */
 export const DEFAULT_DOCTOR_DELAY_MINUTES = 20;
@@ -104,6 +105,25 @@ function normalizeTime(
   }
 
   return earliestAfter;
+}
+
+/**
+ * Returns the current timestamp formatted as an ISO 8601 string with the UTC offset
+ * for the given IANA timezone (e.g. "+05:30" for Asia/Kolkata).
+ */
+export function getNowIsoInTimezone(timezone: string = config.app.timezone): string {
+  const now = new Date();
+  const tzParts = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    timeZoneName: "longOffset",
+  }).formatToParts(now);
+  const tzName = tzParts.find((p) => p.type === "timeZoneName")?.value;
+  let offsetString = "+05:30";
+  if (tzName && tzName.startsWith("GMT")) {
+    const rawOffset = tzName.slice(3);
+    offsetString = rawOffset === "" ? "Z" : rawOffset;
+  }
+  return formatIsoWithOffset(now.getTime(), offsetString);
 }
 
 /**
@@ -280,7 +300,8 @@ export async function callGemini(inputs: PredictionInputs): Promise<PredictionOu
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+    const modelName = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
 
     const response = await fetch(url, {
       method: "POST",
@@ -365,20 +386,39 @@ export async function callGemini(inputs: PredictionInputs): Promise<PredictionOu
  * Predicts serve time and leave-by time for a single token.
  * Stores result in Supabase and returns whether the prediction changed significantly.
  */
-export async function predictForToken(tokenId: string): Promise<{ changed: boolean }> {
+export async function predictForToken(
+  tokenId: string
+): Promise<{ changed: boolean; isDelay: boolean }> {
   const supabase = createServerClient();
 
   // a. Load the token
-  const { data: token, error: tokErr } = await supabase
+  let { data: token, error: tokErr } = await supabase
     .from("tokens")
     .select(
-      "id, clinic_id, customer_id, token_no, token_date, status, predicted_serve_at, leave_by_at, leave_now, travel_minutes_cached, prediction_source"
+      "id, clinic_id, customer_id, token_no, token_date, status, predicted_serve_at, leave_by_at, leave_now, travel_minutes_cached, prediction_source, last_notified_leave_now, last_notified_predicted_serve_at"
     )
     .eq("id", tokenId)
     .single();
 
+  if (tokErr) {
+    const fallback = await supabase
+      .from("tokens")
+      .select(
+        "id, clinic_id, customer_id, token_no, token_date, status, predicted_serve_at, leave_by_at, leave_now, travel_minutes_cached, prediction_source, last_notified_leave_now"
+      )
+      .eq("id", tokenId)
+      .single();
+    if (fallback.data) {
+      token = {
+        ...fallback.data,
+        last_notified_predicted_serve_at: null,
+      } as typeof token;
+      tokErr = null;
+    }
+  }
+
   if (tokErr || !token) {
-    return { changed: false };
+    return { changed: false, isDelay: false };
   }
 
   // Load clinic day status
@@ -488,9 +528,9 @@ export async function predictForToken(tokenId: string): Promise<{ changed: boole
   // e. buffer_minutes = avg_consult_minutes
   const bufferMinutes = avgConsultMinutes;
 
-  const timezone = process.env.APP_TIMEZONE || "Asia/Kolkata";
+  const timezone = config.app.timezone;
   const now = new Date();
-  const nowIso = formatIsoWithOffset(now.getTime(), "+05:30");
+  const nowIso = getNowIsoInTimezone(timezone);
 
   const inputs: PredictionInputs = {
     now_iso: nowIso,
@@ -534,16 +574,21 @@ export async function predictForToken(tokenId: string): Promise<{ changed: boole
   }
 
   // g. Update tokens in Supabase
+  const tokenUpdate: Record<string, unknown> = {
+    predicted_serve_at: finalOutput.predicted_serve_iso,
+    leave_by_at: finalOutput.leave_by_iso,
+    leave_now: finalOutput.leave_now,
+    prediction_updated_at: new Date().toISOString(),
+    travel_minutes_cached: travelMinutes,
+    prediction_source: predictionSource,
+  };
+  if (!finalOutput.leave_now) {
+    tokenUpdate.last_notified_leave_now = false;
+  }
+
   await supabase
     .from("tokens")
-    .update({
-      predicted_serve_at: finalOutput.predicted_serve_iso,
-      leave_by_at: finalOutput.leave_by_iso,
-      leave_now: finalOutput.leave_now,
-      prediction_updated_at: new Date().toISOString(),
-      travel_minutes_cached: travelMinutes,
-      prediction_source: predictionSource,
-    } as Record<string, unknown>)
+    .update(tokenUpdate)
     .eq("id", token.id);
 
   // h. Return { changed: boolean }
@@ -564,5 +609,23 @@ export async function predictForToken(tokenId: string): Promise<{ changed: boole
   }
 
   const changed = isFirstComputation || leaveNowFlipped || leaveByMoved15Min;
-  return { changed };
+
+  // Phase 5: Delay calculation
+  // DELAY_THRESHOLD_MINUTES = 10 (constant in code, not nurse-configurable)
+  const DELAY_THRESHOLD_MINUTES = 10;
+  const prevLastNotifiedLeaveNow = token.last_notified_leave_now === true;
+  const prevNotifiedServeMs = token.last_notified_predicted_serve_at
+    ? new Date(token.last_notified_predicted_serve_at).getTime()
+    : null;
+  const newServeMs = finalOutput.predicted_serve_iso
+    ? new Date(finalOutput.predicted_serve_iso).getTime()
+    : null;
+
+  const isDelay =
+    prevLastNotifiedLeaveNow &&
+    prevNotifiedServeMs !== null &&
+    newServeMs !== null &&
+    newServeMs - prevNotifiedServeMs > DELAY_THRESHOLD_MINUTES * 60_000;
+
+  return { changed, isDelay };
 }

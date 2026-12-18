@@ -69,8 +69,32 @@ export async function POST(request: Request) {
     .limit(1)
     .maybeSingle();
 
-  // Mark current token (if any) as finished
+  // Check whether the token currently being called is actually waiting
+  let currentTokenIsWaiting = false;
   if (currentTokenNo > 0) {
+    const { data: currentTok } = await supabase
+      .from("tokens")
+      .select("id, status")
+      .eq("clinic_id", clinic_id)
+      .eq("token_date", today)
+      .eq("token_no", currentTokenNo)
+      .maybeSingle();
+    currentTokenIsWaiting = currentTok?.status === "waiting";
+  }
+
+  // If there is no current waiting token AND no next waiting token, the queue is empty — reject
+  if (!currentTokenIsWaiting && !nextToken) {
+    return NextResponse.json(
+      {
+        error: "NO_WAITING_TOKENS",
+        message: "No waiting patients in the queue. The queue is already empty.",
+      },
+      { status: 409 }
+    );
+  }
+
+  // Mark current token (if any) as finished
+  if (currentTokenNo > 0 && currentTokenIsWaiting) {
     await supabase
       .from("tokens")
       .update({ status: "finished" } as Record<string, unknown>)
@@ -87,8 +111,8 @@ export async function POST(request: Request) {
     });
   }
 
-  // Advance to next token
-  const newCurrentNo = nextToken ? nextToken.token_no : currentTokenNo + 1;
+  // Advance to next token — if nextToken exists use it; otherwise keep current (queue now empty)
+  const newCurrentNo = nextToken ? nextToken.token_no : currentTokenNo;
 
   await supabase
     .from("clinic_day_status")
@@ -106,5 +130,7 @@ export async function POST(request: Request) {
     ok: true,
     finished_token_no: currentTokenNo,
     new_current_token_no: newCurrentNo,
+    has_next: Boolean(nextToken),
+    queue_empty: !nextToken,
   });
 }
