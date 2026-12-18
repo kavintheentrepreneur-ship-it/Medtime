@@ -1,5 +1,5 @@
 {
-  "name": "clinicq",
+  "name": "medtime",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -14,6 +14,7 @@
     "firebase": "^12.19.0",
     "firebase-admin": "^14.5.0",
     "next": "^15.2.1",
+    "pg": "^8.23.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "server-only": "^0.0.1"
