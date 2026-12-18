@@ -1,9 +1,17 @@
 import type { Metadata, Viewport } from "next";
 import Navbar from "@/components/Navbar";
+import { Space_Grotesk } from "next/font/google";
 import "./globals.css";
 
+const spaceGrotesk = Space_Grotesk({
+  subsets: ["latin"],
+  weight: ["500", "700"],
+  variable: "--font-space-grotesk",
+  display: "swap",
+});
+
 export const viewport: Viewport = {
-  themeColor: "#059669",
+  themeColor: "#12161D",
   width: "device-width",
   initialScale: 1,
   maximumScale: 5,
@@ -11,17 +19,22 @@ export const viewport: Viewport = {
 
 export const metadata: Metadata = {
   title: {
-    default: "Medtime (ClinicQ) — Smart Clinic Queue & Leave-By Tracker",
-    template: "%s | Medtime",
+    default: "MedTime",
+    template: "%s | MedTime",
   },
-  description:
-    "Real-time clinic queue tracking and predictive leave-by times so you never wait in crowded waiting rooms.",
-  applicationName: "Medtime",
+  description: "Departure board for clinic queues.",
+  applicationName: "MedTime",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "Medtime",
+    title: "MedTime",
+  },
+  openGraph: {
+    title: "MedTime",
+    description: "Departure board for clinic queues.",
+    siteName: "MedTime",
+    type: "website",
   },
 };
 
@@ -31,13 +44,13 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" suppressHydrationWarning className={spaceGrotesk.variable}>
       <body
-        className="antialiased min-h-screen bg-slate-50 text-slate-900 flex flex-col selection:bg-emerald-100 selection:text-emerald-900"
+        className="font-sans antialiased min-h-screen bg-[var(--paper)] text-[var(--ink)] flex flex-col"
         suppressHydrationWarning
       >
         <Navbar />
-        <main className="flex-1 max-w-md w-full mx-auto p-4">
+        <main className="flex-1 max-w-md w-full mx-auto px-4 py-6">
           {children}
         </main>
       </body>

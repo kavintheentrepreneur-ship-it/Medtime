@@ -53,17 +53,40 @@ export default function Navbar() {
   };
 
   return (
-    <header className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-xs">
-      <div className="max-w-md mx-auto px-4 h-14 flex items-center justify-between">
+    <header className="sticky top-0 z-50 bg-[var(--paper)]" style={{ borderBottom: "var(--border)" }}>
+      <div className="max-w-md mx-auto px-4 h-16 flex items-center justify-between">
         <Link
           href="/"
-          className="flex items-center space-x-2 font-bold text-lg text-emerald-600 hover:text-emerald-700 transition"
+          className="font-bold text-lg text-[var(--ink)] tracking-tight hover:opacity-80 transition-opacity"
         >
-          <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 font-extrabold text-base">
-            Q
-          </span>
-          <span>ClinicQ</span>
+          MedTime
         </Link>
 
-        <div className="flex items-center space-x-3 text-xs">
-          {customer ? (\n            <div className=\"flex items-center space-x-2\">\n              <span className=\"text-slate-600 font-medium truncate max-w-[100px]\">\n                {customer.name}\n              </span>\n              <span className=\"text-slate-300\">|</span>\n              <button\n                type=\"button\"\n                onClick={handleLogout}\n                disabled={loggingOut}\n                className=\"text-slate-500 hover:text-rose-600 font-medium transition cursor-pointer\"\n              >\n                {loggingOut ? \"...\" : \"Logout\"}\n              </button>\n            </div>\n          ) : (\n            <Link\n              href=\"/signup\"\n              className=\"text-slate-600 hover:text-emerald-600 font-medium transition\"\n            >\n              Sign In\n            </Link>\n          )}\n        </div>\n      </div>\n    </header>\n  );\n}\n
+        <div className="flex items-center space-x-3 text-sm">
+          {customer ? (
+            <div className="flex items-center space-x-3">
+              <span className="text-[var(--muted)] font-medium truncate max-w-[120px]">
+                {customer.name}
+              </span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                disabled={loggingOut}
+                className="text-[var(--ink)] font-medium hover:opacity-70 transition-opacity cursor-pointer"
+              >
+                {loggingOut ? "..." : "Sign out"}
+              </button>
+            </div>
+          ) : (
+            <Link
+              href="/signup"
+              className="text-[var(--ink)] font-medium hover:opacity-70 transition-opacity"
+            >
+              Sign in
+            </Link>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}
