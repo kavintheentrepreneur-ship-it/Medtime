@@ -96,7 +96,6 @@ function formatLocalTime(isoString: string): string {
  * Updates last_notified_leave_by_at and last_notified_leave_now upon delivery.
  */
 export async function sendLeaveByPush(tokenId: string): Promise<boolean> {
-  console.log(`[sendLeaveByPush] Invoked for token: ${tokenId}`);
   const supabase = createServerClient();
 
   // Load token details
@@ -169,6 +168,75 @@ export async function sendLeaveByPush(tokenId: string): Promise<boolean> {
       .update({
         last_notified_leave_by_at: token.leave_by_at || new Date().toISOString(),
         last_notified_leave_now: token.leave_now ? true : token.last_notified_leave_now,
+      } as Record<string, unknown>)
+      .eq("id", token.id);
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Sends a delay push notification for a specific token when predicted_serve_at
+ * gets pushed significantly later after the patient was already told leave_now.
+ * Same guard pattern as sendLeaveByPush (skips silently if no fcm_token).
+ * On send, sets last_delay_message and last_delay_notified_at on the token row.
+ */
+export async function sendDelayPush(tokenId: string): Promise<boolean> {
+  const supabase = createServerClient();
+
+  // Load token details
+  const { data: token, error: tokErr } = await supabase
+    .from("tokens")
+    .select("id, clinic_id, customer_id, token_no")
+    .eq("id", tokenId)
+    .single();
+
+  if (tokErr || !token) {
+    console.log(`[sendDelayPush] Token not found for id: ${tokenId}`);
+    return false;
+  }
+
+  // Load customer fcm_token
+  const { data: customer } = await supabase
+    .from("customers")
+    .select("fcm_token")
+    .eq("id", token.customer_id)
+    .single();
+
+  if (!customer?.fcm_token) {
+    console.log(
+      `[sendDelayPush] Customer has no fcm_token; skipped delay push for token #${token.token_no}`
+    );
+    return false;
+  }
+
+  const title = "No rush";
+  const body =
+    "Your wait got a bit longer — we'll let you know when it's really time to leave.";
+
+  console.log(
+    `[sendDelayPush] Attempting delay push dispatch: "${title}" for token #${token.token_no}`
+  );
+
+  const result = await sendPush(
+    customer.fcm_token,
+    title,
+    body,
+    {
+      tokenId: token.id,
+      clinicId: token.clinic_id,
+      isDelay: "true",
+    },
+    token.customer_id
+  );
+
+  if (result.ok) {
+    await supabase
+      .from("tokens")
+      .update({
+        last_delay_message: body,
+        last_delay_notified_at: new Date().toISOString(),
       } as Record<string, unknown>)
       .eq("id", token.id);
     return true;

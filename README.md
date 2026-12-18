@@ -1,106 +1,108 @@
-# Medtime (ClinicQ) — Full-Stack Real-Time Queue & Prediction Platform
+# MedTime — Intelligent Clinic Queue Prediction Platform
 
-Medtime (ClinicQ) is an intelligent, two-sided clinic queue tracking and patient arrival prediction web application. It calculates real-time "leave-by" times using live OpenRouteService travel calculations and a Gemini-powered prediction engine, alerting patients exactly when to leave home to minimize waiting room crowding.
-
----
-
-## Phase 4 Architecture & Design Decisions
-
-1. **Travel Time (OpenRouteService)**:
-   - Live travel calculation via OpenRouteService Directions API with an 8-second timeout.
-   - Profile mapping:
-     - `Walking` / `walk` → `foot-walking` (1.0x)
-     - `Two-Wheeler` / `bike` → `driving-car` (1.0x)
-     - `Car/Cab` / `car` → `driving-car` (1.0x)
-     - `Bus/Metro` / `public_transit` → `driving-car` (1.5x multiplier)
-   - Graceful fallback: If ORS is unavailable or times out, Haversine road estimation is used; third-party failures never break bookings.
-
-2. **Gemini Prediction Engine**:
-   - Deterministic algorithm evaluating:
-     - Step 1: Base time `now`, adding `default_doctor_delay_minutes` (20m) if doctor hasn't arrived.
-     - Step 2: Advances queue for each patient ahead, normalizing across clinic operating sessions.
-     - Step 3: Computes token serve time, clamped to earlier token's predicted serve + `avg_consult_minutes`.
-     - Step 4: `leave_by = predicted_serve - buffer_minutes - travel_minutes`, rounded down to the minute.
-     - Step 5: If `leave_by <= now`, `leave_now` is set to `true`.
-   - Pre-check window: If predicted serve is > 3 hours away, skips Gemini API call and uses deterministic fallback.
-   - Guardrails: Temperature 0, strict JSON schema validation, 8-second timeout, and verification that Gemini output is within 1 minute of deterministic fallback.
-
-3. **Push Notifications (Firebase Cloud Messaging)**:
-   - Server-side delivery via Firebase Admin SDK with credentials from `FIREBASE_SERVICE_ACCOUNT_JSON` (supports raw or base64 JSON).
-   - On `registration-token-not-registered` error, customer's `fcm_token` is cleared in the database.
-   - Browser background messaging handled by `/firebase-messaging-sw.js`.
-   - Tracking page allows manual notification opt-in via "Enable notifications" button calling `requestNotificationPermission()`.
-
-4. **Trigger Wiring**:
-   - `recalcClinicDay(clinicId, today)` is awaited before returning response in:
-     - `POST /api/tokens` (new booking)
-     - `POST /api/nurse/finish-token` & `POST /api/staff/finish-token` (queue advance)
-     - `POST /api/nurse/doctor-status` & `POST /api/staff/doctor-status` (doctor delay toggle)
-     - `POST /api/nurse/avg-consult` & `POST /api/staff/avg-consult` (consultation pace adjustment)
-     - `POST /api/staff/sessions` (session adjustments)
-
-5. **Safety-Net Cron**:
-   - `POST /api/cron/check-leave-now` protected by `CRON_SECRET` (`x-cron-secret` header or Bearer token).
-   - Sweeps waiting tokens where `leave_by_at <= now()` and `last_notified_leave_now = false`, dispatching push notifications.
-
-6. **Cleanup**:
-   - Phone + SMS OTP flow (`lib/sms.ts`, `lib/phone.ts`, `/api/auth/send-otp`, `/api/auth/verify-otp`) has been removed.
-   - Google Sign-In via Firebase is now the unified authentication mechanism.
-   - Migration `0004_prediction.sql` drops the legacy `otp_codes` table.
+MedTime is a full-stack, two-sided clinic queue tracking and patient arrival prediction web application. It calculates real-time "leave-by" times using live OpenRouteService travel calculations and a Gemini-powered prediction engine, alerting patients exactly when to leave home to minimize waiting room crowding.
 
 ---
 
-## Environment Variables
+## What the Project Is
 
-Configure these in `.env.local`:
+MedTime solves the long, uncertain waits typical of walk-in clinics and outpatient consultations.
+- **For Patients (`/clinics`, `/track`)**: Book digital tokens, see real-time queue position ("patients ahead"), receive precise "Leave by [time]" calculations tailored to their exact home location and transport mode, and get instant push alerts ("Leave now" or "No rush" delay notices).
+- **For Staff & Nurses (`/clinic`)**: Fast token calling, consultation time tracking, doctor arrival delay toggling, and clinic session timing controls protected by clinic PIN authentication.
 
-```env
-# Supabase (Public & Secret)
-NEXT_PUBLIC_SUPABASE_URL=https://<your-project-id>.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=<your-anon-key>
-SUPABASE_SERVICE_ROLE_KEY=<your-service-role-key>
+---
 
-# Auth & Session Security (Min 32 characters)
-SESSION_SECRET=<random-32-char-string>
+## Setup Steps
 
-# Google Gemini API (Server Only)
-GEMINI_API_KEY=<your-gemini-api-key>
+### 1. Prerequisites
+- **Node.js**: v18.17+ or v20+
+- **Supabase**: A Supabase project with PostgreSQL database
+- **Firebase**: A Firebase project configured for Web Auth (Google Sign-In) and Cloud Messaging (FCM)
+- **External APIs**: Google Gemini API key and OpenRouteService API key
 
-# OpenRouteService Directions API (Server Only)
-ORS_API_KEY=<your-ors-api-key>
-
-# Firebase Web App Config (Public)
-NEXT_PUBLIC_FIREBASE_API_KEY=<your-firebase-api-key>
-NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=<project-id>.firebaseapp.com
-NEXT_PUBLIC_FIREBASE_PROJECT_ID=<project-id>
-NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=<project-id>.firebasestorage.app
-NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=<sender-id>
-NEXT_PUBLIC_FIREBASE_APP_ID=<app-id>
-NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID=<measurement-id>
-NEXT_PUBLIC_FIREBASE_VAPID_KEY=<web-push-vapid-key>
-
-# Firebase Admin SDK (Server Only)
-# Base64-encoded or raw JSON of your Firebase service account key
-FIREBASE_SERVICE_ACCOUNT_JSON=<base64-service-account-json>
-
-# Safety-Net Cron Secret (Server Only)
-CRON_SECRET=<your-cron-secret>
-
-# Nurse Dashboard PIN
-NURSE_PIN=1234
-
-# Application Timezone
-APP_TIMEZONE=Asia/Kolkata
+### 2. Installation
+Clone the repository and install dependencies:
+```bash
+git clone <repository-url>
+cd medtime
+npm install
 ```
+
+### 3. Environment Configuration
+Copy the template file to `.env.local`:
+```bash
+cp .env.example .env.local
+```
+Fill in your actual API credentials and secrets in `.env.local` (refer to the environment variables section below).
+
+### 4. Database Setup
+Run the SQL migrations in order from `supabase/migrations/` using the Supabase SQL Editor or Supabase CLI:
+1. `0001_initial_schema.sql` — Base tables, RLS policies, indexes.
+2. `0002_booking.sql` — `book_token` transactional RPC.
+3. `0003_drop_otp.sql` — Deprecate legacy phone OTP tables.
+4. `0004_prediction.sql` — Phase 4 prediction columns and queue triggers.
+5. `0005_delay_notify.sql` — Phase 5 delay notification tracking columns.
+6. `0006_cleanup.sql` — Final cleanup and schema drift documentation.
+
+### 5. Running Locally
+Start the development server:
+```bash
+npm run dev
+```
+Open [http://localhost:3000](http://localhost:3000) in your browser.
+
+### 6. Production Build
+Verify the production build:
+```bash
+npm run build
+npm run start
+```
+
+---
+
+## Required Environment Variables (Names Only)
+
+Populate these variable names in your `.env.local` (for development) and in your Vercel Project Settings (for production):
+
+### Supabase
+- `NEXT_PUBLIC_SUPABASE_URL`
+- `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+- `SUPABASE_SERVICE_ROLE_KEY`
+
+### Auth & Security
+- `SESSION_SECRET`
+- `CRON_SECRET`
+- `NURSE_PIN`
+
+### AI & Prediction
+- `GEMINI_API_KEY`
+- `GEMINI_MODEL` (Optional, defaults to `gemini-3.5-flash-lite`)
+
+### Travel & Routing
+- `ORS_API_KEY`
+
+### Firebase (Client & Web Push)
+- `NEXT_PUBLIC_FIREBASE_API_KEY`
+- `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN`
+- `NEXT_PUBLIC_FIREBASE_PROJECT_ID`
+- `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET`
+- `NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID`
+- `NEXT_PUBLIC_FIREBASE_APP_ID`
+- `NEXT_PUBLIC_FIREBASE_VAPID_KEY`
+
+### Firebase Admin (Server-Side Push)
+- `FIREBASE_SERVICE_ACCOUNT_JSON`
+
+### General App Configuration
+- `APP_TIMEZONE` (Optional, defaults to `Asia/Kolkata`)
+- `SMS_DRY_RUN` (Optional, boolean)
+- `FAST2SMS_API_KEY` (Optional)
 
 ---
 
 ## Post-Deploy pg_cron Setup
 
-> [!IMPORTANT]
-> Confirm that `pg_cron` and `pg_net` extensions are enabled and supported on your Supabase plan before running this SQL script in the Supabase SQL Editor.
-
-Once your deployed production URL is known, execute the following in your Supabase SQL Editor:
+Once deployed to production on Vercel, schedule the background safety-net worker in your Supabase SQL Editor:
 
 ```sql
 create extension if not exists pg_cron;
@@ -115,18 +117,4 @@ select cron.schedule(
      ) $$
 );
 ```
-
----
-
-## End-to-End Test Checklist
-
-- [x] **Build Verification**: `npm run build` passes with zero type errors.
-- [x] **Deterministic Algorithm**: Verified `computeFallback` handles doctor delay (+20m), session boundaries, patient queue loops, and clamped times.
-- [x] **Two-Wheeler ORS Profile**: Verified `getOrsProfile("Two-Wheeler")` and `getOrsProfile("bike")` correctly map to `driving-car`.
-- [x] **Walking & Public Transit Profiles**: Verified `Walking` maps to `foot-walking` (1.0x) and `Bus/Metro` maps to `driving-car` (1.5x).
-- [x] **Fallback Gracefulness**: With missing or invalid `GEMINI_API_KEY`, predictions calculate cleanly using `computeFallback` without throwing.
-- [x] **Real-time Recalculation**: Token booking, nurse finish-token, doctor-status toggle, avg-consult adjustment, and session update each recalculate predictions synchronously before returning.
-- [x] **Leave-Now Trigger**: `/track` renders prominent red "Leave now!" banner when `leave_now` is true, or formatted local "Leave by [time]" otherwise.
-- [x] **Notification Opt-In**: `/track` exposes an "Enable notifications" button that requests permission and registers FCM token to `/api/me/fcm-token`.
-- [x] **Time Safety-Net Cron**: `/api/cron/check-leave-now` validates `x-cron-secret`, locates all due tokens with `leave_by_at <= now()`, and triggers push notifications.
-- [x] **Accurate Queue Position**: `patients_ahead` accurately counts only waiting tokens with lower token numbers, remaining robust if previous tokens are cancelled or marked no-show.
+*(Replace `<YOUR_DEPLOYED_URL>` with your live production URL, e.g. `https://medtime.vercel.app`, and `<CRON_SECRET>` with your secret value.)*

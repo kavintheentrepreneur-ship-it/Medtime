@@ -41,6 +41,9 @@ export interface ClinicSession {
 export interface ClinicWithSessions extends Clinic {
   sessions: ClinicSession[];
   has_sessions_today: boolean;
+  accepting_bookings?: boolean;
+  booking_closed_reason?: string | null;
+  waiting_count?: number;
 }
 
 export interface ClinicDayStatus {
@@ -68,6 +71,9 @@ export interface Token {
   prediction_source?: "gemini" | "fallback" | null;
   last_notified_leave_by_at?: string | null;
   last_notified_leave_now?: boolean;
+  last_notified_predicted_serve_at?: string | null;
+  last_delay_message?: string | null;
+  last_delay_notified_at?: string | null;
   sms_sent_at?: string | null;
   created_at: string;
 }
@@ -82,6 +88,8 @@ export interface ActiveTokenInfo {
   predicted_serve_at: string | null;
   leave_by_at: string | null;
   leave_now: boolean;
+  last_delay_message?: string | null;
+  last_delay_notified_at?: string | null;
   created_at: string;
   clinic_name: string;
   current_token_no: number;
@@ -97,14 +105,6 @@ export interface ConsultLog {
   finished_at: string;
 }
 
-export interface OtpCode {
-  id: string;
-  phone: string;
-  code_hash: string;
-  expires_at: string;
-  attempts: number;
-  created_at: string;
-}
 
 type TableDef<Row, Insert, Update> = {
   Row: Row & Record<string, unknown>;
@@ -216,6 +216,9 @@ export interface Database {
           leave_by_at?: string | null;
           leave_now?: boolean;
           prediction_updated_at?: string | null;
+          last_notified_predicted_serve_at?: string | null;
+          last_delay_message?: string | null;
+          last_delay_notified_at?: string | null;
           sms_sent_at?: string | null;
           created_at?: string;
         },
@@ -230,6 +233,9 @@ export interface Database {
           leave_by_at: string | null;
           leave_now: boolean;
           prediction_updated_at: string | null;
+          last_notified_predicted_serve_at: string | null;
+          last_delay_message: string | null;
+          last_delay_notified_at: string | null;
           sms_sent_at: string | null;
           created_at: string;
         }>
@@ -251,25 +257,7 @@ export interface Database {
           finished_at: string;
         }>
       >;
-      otp_codes: TableDef<
-        OtpCode,
-        {
-          id?: string;
-          phone: string;
-          code_hash: string;
-          expires_at: string;
-          attempts?: number;
-          created_at?: string;
-        },
-        Partial<{
-          id: string;
-          phone: string;
-          code_hash: string;
-          expires_at: string;
-          attempts: number;
-          created_at: string;
-        }>
-      >;
+
     };
     Views: { [_ in never]: never };
     Functions: {
